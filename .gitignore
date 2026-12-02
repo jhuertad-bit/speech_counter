@@ -3,3 +3,7 @@ qs_s3_to_gcs/.env
 qs_s3_to_gcs/**/.env
 qs_sql_to_bq/.env
 qs_sql_to_bq/**/.env
+
+# Credenciales locales OneMarketer (nunca commitear)
+**/.om_credentials.json
+.om_credentials.json

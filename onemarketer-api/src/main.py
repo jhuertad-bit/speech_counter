@@ -348,6 +348,7 @@ _LCRA_SUFFIX_TO_COLUMN = {
     "origen": "lcra_origen",
     "postulante": "lcra_postulante",
     "tipo_cli": "lcra_tipo_cli",
+    "tipo cli": "lcra_tipo_cli",  # _norm_field_key("tipo_cli") → "tipo cli"
     "tipo cliente": "lcra_tipo_cli",
     "tipo_cliente": "lcra_tipo_cli",
     "traza": "lcra_traza",

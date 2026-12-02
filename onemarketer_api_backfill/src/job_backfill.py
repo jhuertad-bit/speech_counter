@@ -13,6 +13,7 @@ Reusa process_date / normalize_reporte_atenciones_lcra de onemarketer-api (main.
 Carpeta separada de onemarketer-api para no redesplegar el servicio HTTP en cada build.
 
 Rebuild bump 2026-11-12h: schema PRD exacto (STRING + DATETIME REQUIRED).
+Rebuild bump 2026-03-02: alias lcra «tipo cli» (API manda tipo_cli plano; _norm → «tipo cli»).
 """
 
 from __future__ import annotations

@@ -7,3 +7,7 @@ qs_sql_to_bq/**/.env
 # Credenciales locales OneMarketer (nunca commitear)
 **/.om_credentials.json
 .om_credentials.json
+
+__pycache__/
+**/__pycache__/
+*.py[cod]

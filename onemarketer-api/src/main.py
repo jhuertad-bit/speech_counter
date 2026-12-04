@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List, Set
 import os
 import sys
+import time
 from google.cloud import storage
 from google.cloud import bigquery
 import re
@@ -908,6 +909,13 @@ def create_bigquery_table(gcs_uri: str, gcp_config: Dict[str, Any], table_id: st
         sys.exit(1)
 
 
+def _om_api_retry_settings() -> tuple[int, int]:
+    """Reintentos ante timeout/red: 5 retries + espera 30s (env override)."""
+    max_retries = int(os.environ.get("OM_API_MAX_RETRIES", "5"))
+    retry_wait = int(os.environ.get("OM_API_RETRY_WAIT_SECONDS", "30"))
+    return max(0, max_retries), max(0, retry_wait)
+
+
 def extract_data_with_access_key(fecha_inicio: str, table_type: str, config: Dict[str, Any], table_name: str = None) -> List[Dict[str, Any]]:
     """
     Extrae datos desde la API de OneMarketer usando access_key
@@ -926,13 +934,12 @@ def extract_data_with_access_key(fecha_inicio: str, table_type: str, config: Dic
     base_url = api_config.get('base_url', 'https://utp.onemarketer.cl/utp_pregrado/reportapi')
     context = api_config.get('context', 1)
     timeout = api_config.get('timeout', 30)
+    max_retries, retry_wait = _om_api_retry_settings()
+    total_attempts = max_retries + 1
 
     # GMT-05 = America/Lima (antes GMT-03 desplazaba +2h el reloj local)
     gmt = str(api_config.get("gmt") or DEFAULT_API_GMT).strip() or DEFAULT_API_GMT
     url = f"{base_url}?type={table_type}&day={fecha_inicio}&id_context={context}&gmt={gmt}"
-
-    # Obtener access_key fresco para cada llamada
-    access_key = get_access_key()
 
     # Cargar definiciones de tablas para filtrado de campos
     tablas_dir = config.get('tablas_dir', 'tablas')
@@ -951,85 +958,99 @@ def extract_data_with_access_key(fecha_inicio: str, table_type: str, config: Dic
     else:
         print("Advertencia: No se encontraron definiciones de tablas. Procesando todos los campos.")
 
-    # Headers con access_key
-    headers = {
-        'X-Signature': access_key
-    }
+    print(f"URL: {url}")
+    print(f"Tipo de tabla: {table_type}")
+    print(f"Fecha: {fecha_inicio}")
+    print(f"Retry API: max_retries={max_retries} wait={retry_wait}s timeout={timeout}s")
 
-    try:
-        print(f"Realizando consulta a la API...")
-        print(f"URL: {url}")
-        print(f"Tipo de tabla: {table_type}")
-        print(f"Fecha: {fecha_inicio}")
+    last_request_error: Exception | None = None
+    for attempt in range(1, total_attempts + 1):
+        try:
+            # Access key fresco en cada intento (OAuth puede caducar en esperas largas)
+            access_key = get_access_key()
+            headers = {"X-Signature": access_key}
 
-        # Realizar la petición POST
-        response = requests.post(url, headers=headers, timeout=timeout)
-        response.raise_for_status()
+            print(f"Realizando consulta a la API (intento {attempt}/{total_attempts})...")
+            response = requests.post(url, headers=headers, timeout=timeout)
+            response.raise_for_status()
 
-        # Decodificar la respuesta como UTF-8
-        response.encoding = 'utf-8'
-        data = response.json()
+            # Decodificar la respuesta como UTF-8
+            response.encoding = 'utf-8'
+            data = response.json()
 
-        # Extraer los datos del campo 'data' o directamente de la respuesta
-        if 'data' in data and isinstance(data['data'], list):
-            messages = data['data']
-        elif isinstance(data, list):
-            messages = data
-        else:
-            print("No se encontró el campo 'data' o no es una lista")
-            return []
-
-        print(f"Se encontraron {len(messages)} registros")
-
-        # Convertir formato de fecha en cada mensaje
-        print("Convirtiendo formato de fechas...")
-        converted_messages = []
-        batch_size = config.get('processing', {}).get('batch_size', 10000)
-        show_progress = config.get('processing', {}).get('show_progress', True)
-        filtered_count = 0
-
-        for i, message in enumerate(messages):
-            # Convertir formato de fecha (reloj Lima)
-            converted_message = convert_time_format(message, config, table_type)
-            converted_message = apply_fecha_evento(converted_message, fecha_inicio)
-
-            # Alias/flatten lcra_* (reporteAtenciones / type=cases)
-            if table_name == "reporteAtenciones" or table_type == "cases":
-                converted_message = normalize_reporte_atenciones_lcra(converted_message)
-
-            # Filtrar y normalizar campos según las definiciones de tabla
-            if allowed_fields:
-                filtered_message = filter_and_normalize_message(converted_message, allowed_fields)
-                if filtered_message != converted_message:
-                    filtered_count += 1
-                final_message = filtered_message
+            # Extraer los datos del campo 'data' o directamente de la respuesta
+            if 'data' in data and isinstance(data['data'], list):
+                messages = data['data']
+            elif isinstance(data, list):
+                messages = data
             else:
-                final_message = converted_message
+                print("No se encontró el campo 'data' o no es una lista")
+                return []
 
-            # Reaplicar fecha_evento por si el filter la omitió/vació
-            if table_name == "reporteAtenciones" or table_type == "cases":
-                final_message = apply_fecha_evento(final_message, fecha_inicio)
+            print(f"Se encontraron {len(messages)} registros")
 
-            converted_messages.append(final_message)
+            # Convertir formato de fecha en cada mensaje
+            print("Convirtiendo formato de fechas...")
+            converted_messages = []
+            batch_size = config.get('processing', {}).get('batch_size', 10000)
+            show_progress = config.get('processing', {}).get('show_progress', True)
+            filtered_count = 0
 
-            # Mostrar progreso si está habilitado
-            if show_progress and (i + 1) % batch_size == 0:
-                print(f"Procesados {i + 1} registros...")
+            for i, message in enumerate(messages):
+                # Convertir formato de fecha (reloj Lima)
+                converted_message = convert_time_format(message, config, table_type)
+                converted_message = apply_fecha_evento(converted_message, fecha_inicio)
 
-        if allowed_fields and filtered_count > 0:
-            print(f"Registros con campos filtrados: {filtered_count}")
+                # Alias/flatten lcra_* (reporteAtenciones / type=cases)
+                if table_name == "reporteAtenciones" or table_type == "cases":
+                    converted_message = normalize_reporte_atenciones_lcra(converted_message)
 
-        return converted_messages
+                # Filtrar y normalizar campos según las definiciones de tabla
+                if allowed_fields:
+                    filtered_message = filter_and_normalize_message(converted_message, allowed_fields)
+                    if filtered_message != converted_message:
+                        filtered_count += 1
+                    final_message = filtered_message
+                else:
+                    final_message = converted_message
 
-    except requests.exceptions.RequestException as e:
-        print(f"Error al realizar la petición: {e}")
-        sys.exit(1)
-    except json.JSONDecodeError as e:
-        print(f"Error al decodificar JSON: {e}")
-        sys.exit(1)
-    except Exception as e:
-        print(f"Error inesperado: {e}")
-        sys.exit(1)
+                # Reaplicar fecha_evento por si el filter la omitió/vació
+                if table_name == "reporteAtenciones" or table_type == "cases":
+                    final_message = apply_fecha_evento(final_message, fecha_inicio)
+
+                converted_messages.append(final_message)
+
+                # Mostrar progreso si está habilitado
+                if show_progress and (i + 1) % batch_size == 0:
+                    print(f"Procesados {i + 1} registros...")
+
+            if allowed_fields and filtered_count > 0:
+                print(f"Registros con campos filtrados: {filtered_count}")
+
+            return converted_messages
+
+        except requests.exceptions.RequestException as e:
+            last_request_error = e
+            print(f"Error al realizar la petición (intento {attempt}/{total_attempts}): {e}")
+            if attempt < total_attempts:
+                print(f"Esperando {retry_wait}s antes de reintentar el mismo día {fecha_inicio}...")
+                time.sleep(retry_wait)
+                continue
+            print(
+                f"Agotados {total_attempts} intentos para {fecha_inicio} "
+                f"(timeout/red). No se aborta el Job entero."
+            )
+            raise
+        except json.JSONDecodeError as e:
+            print(f"Error al decodificar JSON: {e}")
+            raise
+        except Exception as e:
+            print(f"Error inesperado: {e}")
+            raise
+
+    if last_request_error is not None:
+        raise last_request_error
+    return []
 
 
 def save_to_jsonl(messages: List[Dict[str, Any]], output_file: str) -> None:

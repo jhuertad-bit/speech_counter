@@ -14,6 +14,7 @@ Carpeta separada de onemarketer-api para no redesplegar el servicio HTTP en cada
 
 Rebuild bump 2026-11-12h: schema PRD exacto (STRING + DATETIME REQUIRED).
 Rebuild bump 2026-03-02: alias lcra «tipo cli» (API manda tipo_cli plano; _norm → «tipo cli»).
+Rebuild bump 2026-12-04: retry API Read timeout — 5 retries × 30s mismo día (no tumbar Job).
 """
 
 from __future__ import annotations
@@ -65,6 +66,12 @@ def main() -> int:
     print(f"Rango: {dates[0]} → {dates[-1]} ({len(dates)} días)")
     print(f"Tablas: {sorted(tables)}")
     print(f"STOP_ON_ERROR={stop_on_error}")
+    print(
+        "API retry: "
+        f"{os.environ.get('OM_API_MAX_RETRIES', '5')} × "
+        f"{os.environ.get('OM_API_RETRY_WAIT_SECONDS', '30')}s "
+        "(Read timeout / red; no sys.exit)"
+    )
     print("=" * 60)
 
     os.environ["BACKFILL_TABLES"] = ",".join(sorted(tables))
